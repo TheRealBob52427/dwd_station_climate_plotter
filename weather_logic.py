@@ -258,62 +258,92 @@ def get_forecast_data(station_id, days_ahead=1):
         return [], f"Could not parse forecast response: {exc}"
 
 def get_weather_data(days_back=30, station_id="02667"):
-    """Fetches historical weather data from the DWD OpenData server."""
-    end_date = datetime.now()
-    start_date = end_date - timedelta(days=days_back)
+    """Fetches historical weather data from the DWD OpenData server.
+
+    The DWD `recent` archive is a rolling window of ~500 days ending yesterday,
+    so the requested window is anchored to the newest available day instead of
+    today. Comparing a datetime (with time) against midnight-parsed dates used
+    to drop the boundary day, so "last 30 days" silently returned 29 rows.
+    """
+    today = datetime.now(ZoneInfo("Europe/Berlin")).date()
     rows = []
-    summary = {"avg_temp": 0, "sum_rain": 0, "sum_sun": 0}
-    temps = []
 
     try:
         response = requests.get(config.DWD_URL, timeout=10)
+        response.raise_for_status()
         file_name = _find_dwd_filename(response.text, station_id)
         if not file_name:
             return None, f"File for station {station_id} not found on server."
 
         zip_resp = requests.get(config.DWD_URL + file_name, timeout=30)
+        zip_resp.raise_for_status()
         with zipfile.ZipFile(io.BytesIO(zip_resp.content)) as z_file:
             data_filename = [n for n in z_file.namelist() if n.startswith("produkt_")][0]
             with z_file.open(data_filename) as f_obj:
                 content = f_obj.read().decode('utf-8')
                 reader = csv.DictReader(content.splitlines(), delimiter=';')
                 reader.fieldnames = [name.strip() for name in reader.fieldnames]
-                
+
                 date_col = "MESS_DATUM" if "MESS_DATUM" in reader.fieldnames else "MESS_DATUM_BEGINN"
 
                 for row in reader:
                     try:
                         date_obj = datetime.strptime(row[date_col], "%Y%m%d")
-                    except ValueError:
+                    except (ValueError, KeyError, TypeError):
                         continue
-                    
-                    if start_date <= date_obj <= end_date:
-                        temp = _get_float_val(row, 'TMK')
-                        rain = _get_float_val(row, 'RSK')
-                        sun = _get_float_val(row, 'SDK')
-                        wind = _get_float_val(row, 'FX')
-                        
-                        rows.append({
-                            "date": date_obj.strftime('%d.%m.%Y'),
-                            "date_obj": date_obj,
-                            "temp": temp,
-                            "rain": rain,
-                            "sun": sun,
-                            "wind": wind,
-                            "temp_fmt": f"{temp:.1f}" if temp is not None else "-",
-                            "rain_fmt": f"{rain:.1f}" if rain is not None else "-",
-                            "sun_fmt": f"{sun:.2f}" if sun is not None else "-",
-                            "wind_fmt": f"{wind:.1f}" if wind is not None else "-"
-                        })
-                        if rain: summary["sum_rain"] += rain
-                        if sun: summary["sum_sun"] += sun
-                        if temp: temps.append(temp)
+
+                    if date_obj.date() > today:
+                        continue  # ignore rows dated in the future
+
+                    temp = _get_float_val(row, 'TMK')
+                    rain = _get_float_val(row, 'RSK')
+                    sun = _get_float_val(row, 'SDK')
+                    wind = _get_float_val(row, 'FX')
+                    try:
+                        qn = int(row.get('QN_4', ''))
+                    except (TypeError, ValueError):
+                        qn = None
+
+                    rows.append({
+                        "date": date_obj.strftime('%d.%m.%Y'),
+                        "date_obj": date_obj,
+                        "temp": temp,
+                        "rain": rain,
+                        "sun": sun,
+                        "wind": wind,
+                        "qn": qn,
+                        "temp_fmt": f"{temp:.1f}" if temp is not None else "-",
+                        "rain_fmt": f"{rain:.1f}" if rain is not None else "-",
+                        "sun_fmt": f"{sun:.2f}" if sun is not None else "-",
+                        "wind_fmt": f"{wind:.1f}" if wind is not None else "-"
+                    })
     except Exception as exc:
         return None, str(exc)
 
-    if temps: summary["avg_temp"] = round(sum(temps)/len(temps), 2)
-    summary["sum_rain"] = round(summary["sum_rain"], 2)
-    summary["sum_sun"] = round(summary["sum_sun"], 2)
+    rows.sort(key=lambda r: r["date_obj"])
+    if len(rows) > days_back:
+        rows = rows[-days_back:]
+    elif len(rows) < days_back:
+        logger.warning(
+            "Only %d of %d requested days available for station %s",
+            len(rows), days_back, station_id
+        )
+
+    # Aggregate over the displayed window. Missing values stay missing: a
+    # parameter with no usable value must not be reported as 0 (a station
+    # without a sunshine sensor would otherwise show "Total Sun 0 h").
+    temps = [r["temp"] for r in rows if r["temp"] is not None]
+    rain_values = [r["rain"] for r in rows if r["rain"] is not None]
+    sun_values = [r["sun"] for r in rows if r["sun"] is not None]
+
+    summary = {
+        "avg_temp": round(sum(temps) / len(temps), 2) if temps else None,
+        "sum_rain": round(sum(rain_values), 2) if rain_values else None,
+        "sum_sun": round(sum(sun_values), 2) if sun_values else None,
+        "days": len(rows),
+        "provisional_days": sum(1 for r in rows if r.get("qn") == 1),
+    }
+
     rows.reverse()
     return rows, summary
 

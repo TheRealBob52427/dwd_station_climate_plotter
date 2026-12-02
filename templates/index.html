@@ -326,21 +326,27 @@
         {% endif %}
 
         <div class="summary">
-            <div class="summary-title">Historical Summary (Last {{ current_days }} Days)</div>
+            <div class="summary-title">Historical Summary (Last {{ summary.days }} Days)</div>
             <div class="summary-grid">
                 <div class="summary-item">
                     <strong>Avg. Temperature</strong>
-                    <span>{{ summary.avg_temp }} °C</span>
+                    <span>{% if summary.avg_temp is not none %}{{ summary.avg_temp }} °C{% else %}n/a{% endif %}</span>
                 </div>
                 <div class="summary-item">
                     <strong>Total Rain</strong>
-                    <span>{{ summary.sum_rain }} mm</span>
+                    <span>{% if summary.sum_rain is not none %}{{ summary.sum_rain }} mm{% else %}n/a{% endif %}</span>
                 </div>
                 <div class="summary-item">
                     <strong>Total Sun</strong>
-                    <span>{{ summary.sum_sun }} h</span>
+                    <span>{% if summary.sum_sun is not none %}{{ summary.sum_sun }} h{% else %}n/a{% endif %}</span>
                 </div>
             </div>
+            {% if summary.provisional_days %}
+            <div style="margin-top: 12px; font-size: 0.85rem; color: #6c757d;">
+                {{ summary.provisional_days }} of {{ summary.days }} days are provisional
+                (DWD recent archive, quality control not completed).
+            </div>
+            {% endif %}
         </div>
 
         {% if plot_json %}

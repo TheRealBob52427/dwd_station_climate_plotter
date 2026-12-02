@@ -18,8 +18,10 @@ def create_plot(historical_rows, forecast_rows=None):
         return (
             [r['date_obj'] for r in data],
             [r.get('temp') for r in data],
-            [r.get('rain') or 0 for r in data],
-            [r.get('sun') or 0 for r in data],
+            # Keep None for missing observations: coercing to 0 turns
+            # "not measured" into a real zero (flat line / zero bar).
+            [r.get('rain') for r in data],
+            [r.get('sun') for r in data],
             [r.get('pv_actual') for r in data],    # Neue PV-Spalten
             [r.get('pv_predicted') for r in data]
         )
